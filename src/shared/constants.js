@@ -7,10 +7,16 @@ export const DEFAULT_AUTO_ORGANISE_DELAY_MS = 2000;
 export const MIN_AUTO_ORGANISE_DELAY_MS = 0;
 export const MAX_AUTO_ORGANISE_DELAY_MS = 30000;
 
+export const CLOSE_TABS_SCOPE_GROUP = "group";
+export const CLOSE_TABS_SCOPE_ALL = "all";
+export const CLOSE_TABS_SCOPES = [CLOSE_TABS_SCOPE_GROUP, CLOSE_TABS_SCOPE_ALL];
+export const DEFAULT_CLOSE_TABS_SCOPE = CLOSE_TABS_SCOPE_GROUP;
+
 export const DEFAULT_SETTINGS = {
   autoOrganise: false,
   autoOrganiseDelayMs: DEFAULT_AUTO_ORGANISE_DELAY_MS,
-  darkMode: "system"
+  darkMode: "system",
+  closeTabsScope: DEFAULT_CLOSE_TABS_SCOPE
 };
 
 export const MATCH_TYPES = {

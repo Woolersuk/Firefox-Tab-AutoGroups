@@ -1,4 +1,6 @@
 import {
+  CLOSE_TABS_SCOPE_ALL,
+  CLOSE_TABS_SCOPE_GROUP,
   DEFAULT_AUTO_ORGANISE_DELAY_MS,
   DEFAULT_GROUP_COLOUR,
   MAX_AUTO_ORGANISE_DELAY_MS,
@@ -89,6 +91,10 @@ function normaliseGroupColor(value) {
   return GROUP_COLOURS.includes(value) ? value : DEFAULT_GROUP_COLOUR;
 }
 
+function normaliseCloseTabsScope(value) {
+  return value === CLOSE_TABS_SCOPE_ALL ? CLOSE_TABS_SCOPE_ALL : CLOSE_TABS_SCOPE_GROUP;
+}
+
 export async function getGroups() {
   const result = await chrome.storage.sync.get(GROUPS_STORAGE_KEY);
   const rawGroups = result[GROUPS_STORAGE_KEY] || [];
@@ -116,20 +122,31 @@ export async function getSettings() {
   return {
     ...rawSettings,
     autoOrganise: Boolean(rawSettings.autoOrganise),
-    autoOrganiseDelayMs: normaliseDelay(rawSettings.autoOrganiseDelayMs)
+    autoOrganiseDelayMs: normaliseDelay(rawSettings.autoOrganiseDelayMs),
+    closeTabsScope: normaliseCloseTabsScope(rawSettings.closeTabsScope)
   };
 }
 
 export async function saveSettings(settings) {
+  const result = await chrome.storage.sync.get(SETTINGS_STORAGE_KEY);
+  const existingSettings = result[SETTINGS_STORAGE_KEY] || {};
   const merged = {
     ...DEFAULT_SETTINGS,
+    ...existingSettings,
     ...(settings || {})
   };
+
+  for (const key of Object.keys(merged)) {
+    if (merged[key] === undefined) {
+      delete merged[key];
+    }
+  }
 
   const normalised = {
     ...merged,
     autoOrganise: Boolean(merged.autoOrganise),
-    autoOrganiseDelayMs: normaliseDelay(merged.autoOrganiseDelayMs)
+    autoOrganiseDelayMs: normaliseDelay(merged.autoOrganiseDelayMs),
+    closeTabsScope: normaliseCloseTabsScope(merged.closeTabsScope)
   };
 
   await chrome.storage.sync.set({

@@ -1,4 +1,5 @@
-import { DEFAULT_GROUP_COLOUR } from "../shared/constants.js";
+import { CLOSE_TABS_SCOPE_GROUP, DEFAULT_GROUP_COLOUR } from "../shared/constants.js";
+import { getCloseTargetTabIds } from "../shared/closeTabs.js";
 import { findMatchingGroup } from "../shared/matching.js";
 import {
   getGroups,
@@ -10,6 +11,7 @@ import {
 const AUTO_ORGANISE_ALARM_PREFIX = "auto-organise-window-";
 const TAB_SYNC_ALARM_PREFIX = "tab-sync-";
 const TAB_SYNC_RETRY_DELAYS_MS = [0, 150, 400, 900];
+const CLOSE_OTHER_TABS_IN_GROUP_MENU_ID = "close-other-tabs-in-group";
 
 function isTabInSplitView(tab) {
   const splitViewNoneId = Number.isInteger(chrome.tabs?.SPLIT_VIEW_ID_NONE)
@@ -35,7 +37,81 @@ function shouldResyncTabOnUpdate(changeInfo) {
   );
 }
 
-async function findOrCreateNamedGroup(windowId, groupName, colour, tabId) {
+const namedGroupLocks = new Map();
+
+function withNamedGroupLock(windowId, groupName, task) {
+  const key = `${windowId}:${groupName}`;
+  const previous = namedGroupLocks.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(() => task());
+  const tracked = run
+    .catch(() => {})
+    .finally(() => {
+      if (namedGroupLocks.get(key) === tracked) {
+        namedGroupLocks.delete(key);
+      }
+    });
+  namedGroupLocks.set(key, tracked);
+  return run;
+}
+
+async function removeTabGroupIfEmpty(groupId) {
+  // Firefox's tabGroups API has no remove() (only get/move/query/update),
+  // and closed groups are not addressable via the API at all, so this is a
+  // best-effort cleanup where the host supports it. In Firefox it is a
+  // no-op and an emptied group becomes a reopenable closed group.
+  if (groupId == null || typeof chrome.tabGroups?.remove !== "function") {
+    return false;
+  }
+
+  try {
+    const tabs = await chrome.tabs.query({ groupId });
+    if (tabs.length > 0) {
+      return false;
+    }
+
+    await chrome.tabGroups.remove(groupId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function consolidateNamedGroups(windowId, groupName, colour) {
+  const existingGroups = await chrome.tabGroups.query({ windowId });
+  const namedGroups = existingGroups
+    .filter((group) => group.title === groupName)
+    .sort((left, right) => left.id - right.id);
+
+  if (namedGroups.length === 0) {
+    return null;
+  }
+
+  const primary = namedGroups[0];
+
+  for (const duplicate of namedGroups.slice(1)) {
+    const duplicateTabs = await chrome.tabs.query({
+      windowId,
+      groupId: duplicate.id
+    });
+
+    if (duplicateTabs.length > 0) {
+      await chrome.tabs.group({
+        groupId: primary.id,
+        tabIds: duplicateTabs.map((tab) => tab.id)
+      });
+    }
+
+    await removeTabGroupIfEmpty(duplicate.id);
+  }
+
+  await chrome.tabGroups.update(primary.id, {
+    title: groupName,
+    color: colour || DEFAULT_GROUP_COLOUR
+  });
+  return primary.id;
+}
+
+async function findOrCreateNamedGroupUnlocked(windowId, groupName, colour, tabId) {
   const existingGroups = await chrome.tabGroups.query({ windowId });
   const matchedGroup = existingGroups.find((group) => group.title === groupName) || null;
 
@@ -44,7 +120,7 @@ async function findOrCreateNamedGroup(windowId, groupName, colour, tabId) {
       title: groupName,
       color: colour || DEFAULT_GROUP_COLOUR
     });
-    return matchedGroup.id;
+    return (await consolidateNamedGroups(windowId, groupName, colour)) || matchedGroup.id;
   }
 
   const groupId = await chrome.tabs.group({ tabIds: [tabId] });
@@ -52,7 +128,13 @@ async function findOrCreateNamedGroup(windowId, groupName, colour, tabId) {
     title: groupName,
     color: colour || DEFAULT_GROUP_COLOUR
   });
-  return groupId;
+  return (await consolidateNamedGroups(windowId, groupName, colour)) || groupId;
+}
+
+async function findOrCreateNamedGroup(windowId, groupName, colour, tabId) {
+  return withNamedGroupLock(windowId, groupName, () =>
+    findOrCreateNamedGroupUnlocked(windowId, groupName, colour, tabId)
+  );
 }
 
 async function syncTabGroupForTab(tabId) {
@@ -80,7 +162,9 @@ async function syncTabGroupForTab(tabId) {
 
   if (!matchedRuleGroup) {
     if (tab.groupId != null && tab.groupId >= 0) {
+      const previousGroupId = tab.groupId;
       await chrome.tabs.ungroup(tab.id);
+      await removeTabGroupIfEmpty(previousGroupId);
     }
     return;
   }
@@ -93,10 +177,14 @@ async function syncTabGroupForTab(tabId) {
   );
 
   if (tab.groupId !== targetGroupId) {
+    const previousGroupId = tab.groupId;
     await chrome.tabs.group({
       groupId: targetGroupId,
       tabIds: [tab.id]
     });
+    if (previousGroupId != null && previousGroupId >= 0) {
+      await removeTabGroupIfEmpty(previousGroupId);
+    }
   }
 
   await chrome.tabGroups.update(targetGroupId, {
@@ -149,6 +237,8 @@ async function mergeDuplicateGroups(windowId, groupsByName) {
           tabIds: tabs.map((tab) => tab.id)
         });
       }
+
+      await removeTabGroupIfEmpty(duplicate.id);
     }
 
     await chrome.tabGroups.update(primary.id, {
@@ -199,7 +289,20 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
   }
 
   if (unmatchedGroupedTabIds.length > 0) {
+    const groupIdByTabId = new Map(
+      tabs.filter((tab) => tab.id != null).map((tab) => [tab.id, tab.groupId])
+    );
+    const previousGroupIds = [
+      ...new Set(
+        unmatchedGroupedTabIds
+          .map((tabId) => groupIdByTabId.get(tabId))
+          .filter((groupId) => groupId != null && groupId >= 0)
+      )
+    ];
     await chrome.tabs.ungroup(unmatchedGroupedTabIds);
+    for (const previousGroupId of previousGroupIds) {
+      await removeTabGroupIfEmpty(previousGroupId);
+    }
   }
 
   const duplicateGroupsResolved = await mergeDuplicateGroups(windowId, groupedTabs);
@@ -260,6 +363,8 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
       title: name,
       color: entry.group.color || DEFAULT_GROUP_COLOUR
     });
+
+    groupId = (await consolidateNamedGroups(windowId, name, entry.group.color)) || groupId;
 
     tabsGrouped += entry.tabIds.length;
   }
@@ -322,6 +427,84 @@ async function refreshAutoOrganiseSchedules() {
   await Promise.all(windows.map((windowInfo) => scheduleAutoOrganise(windowInfo.id)));
 }
 
+function getMenusApi() {
+  return (
+    globalThis.browser?.menus ??
+    globalThis.chrome?.contextMenus ??
+    globalThis.chrome?.menus ??
+    null
+  );
+}
+
+let closeTabsMenusRefreshPromise = null;
+
+function refreshCloseTabsMenus() {
+  if (!closeTabsMenusRefreshPromise) {
+    closeTabsMenusRefreshPromise = rebuildCloseTabsMenus().finally(() => {
+      closeTabsMenusRefreshPromise = null;
+    });
+  }
+
+  return closeTabsMenusRefreshPromise;
+}
+
+async function rebuildCloseTabsMenus() {
+  const menusApi = getMenusApi();
+  if (!menusApi?.create || !menusApi?.removeAll) {
+    return;
+  }
+
+  const settings = await getSettings();
+  await menusApi.removeAll();
+
+  if (settings.closeTabsScope !== CLOSE_TABS_SCOPE_GROUP) {
+    return;
+  }
+
+  await menusApi.create({
+    id: CLOSE_OTHER_TABS_IN_GROUP_MENU_ID,
+    title: "Close other tabs in this group",
+    contexts: ["tab"]
+  });
+}
+
+async function handleCloseTabsMenuClick(info, tab) {
+  if (info?.menuItemId !== CLOSE_OTHER_TABS_IN_GROUP_MENU_ID) {
+    return;
+  }
+
+  let sourceTab = tab ?? info.tab ?? null;
+
+  if (sourceTab?.id == null) {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    sourceTab = activeTab || null;
+  }
+
+  if (sourceTab?.id == null || sourceTab?.windowId == null) {
+    return;
+  }
+
+  const settings = await getSettings();
+  const tabs = await chrome.tabs.query({ windowId: sourceTab.windowId });
+  const freshSourceTab = tabs.find((candidate) => candidate.id === sourceTab.id) || sourceTab;
+  const tabIdsToClose = getCloseTargetTabIds(tabs, freshSourceTab, settings.closeTabsScope);
+
+  if (tabIdsToClose.length > 0) {
+    await chrome.tabs.remove(tabIdsToClose);
+  }
+}
+
+function addCloseTabsMenuListener() {
+  const menusApi = getMenusApi();
+  if (!menusApi?.onClicked?.addListener) {
+    return;
+  }
+
+  menusApi.onClicked.addListener((info, tab) => {
+    handleCloseTabsMenuClick(info, tab).catch(() => {});
+  });
+}
+
 function addAutoListeners() {
   chrome.tabs.onCreated.addListener((tab) => {
     scheduleAutoOrganise(tab.windowId);
@@ -369,11 +552,15 @@ function addAutoListeners() {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  migrateStorage().then(() => refreshAutoOrganiseSchedules()).catch(() => {});
+  migrateStorage()
+    .then(() => Promise.all([refreshAutoOrganiseSchedules(), refreshCloseTabsMenus()]))
+    .catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  migrateStorage().then(() => refreshAutoOrganiseSchedules()).catch(() => {});
+  migrateStorage()
+    .then(() => Promise.all([refreshAutoOrganiseSchedules(), refreshCloseTabsMenus()]))
+    .catch(() => {});
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -382,6 +569,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 
   refreshAutoOrganiseSchedules().catch(() => {});
+  refreshCloseTabsMenus().catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -420,8 +608,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "refreshCloseTabsMenus") {
+    refreshCloseTabsMenus()
+      .catch(() => {})
+      .then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   return false;
 });
 
 addAutoListeners();
+addCloseTabsMenuListener();
 refreshAutoOrganiseSchedules().catch(() => {});
+refreshCloseTabsMenus().catch(() => {});

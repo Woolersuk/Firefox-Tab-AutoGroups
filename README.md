@@ -13,6 +13,7 @@ Features:
 - Organise All Windows
 - Import / Export JSON
 - Diagnostics log
+- Optional group-scoped tab context-menu item: "Close other tabs in this group" (Preferences → Close other tabs scope)
 
 Example:
 
@@ -42,6 +43,10 @@ Or use `web-ext`:
 ```sh
 web-ext run --firefox=nightly
 ```
+
+## Close tabs scope
+
+Firefox's built-in tab context-menu item "Close Other Tabs" cannot be changed by an extension, so it always acts on all tabs regardless of grouping. When Preferences → Close other tabs scope is set to "This tab group only" (the default), this extension adds its own "Close other tabs in this group" item to the tab right-click menu; use that instead of the built-in item to stay inside the current group. Pinned tabs are never closed. A tab that is not in a group is treated as part of the ungrouped set, so grouped tabs are preserved. Set the scope to "All tabs (Firefox default)" to hide the extra item and use only Firefox's built-in behaviour.
 
 ## Differences from the Edge version
 

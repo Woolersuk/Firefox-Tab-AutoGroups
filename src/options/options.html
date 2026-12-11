@@ -312,6 +312,12 @@
       width: auto;
       margin: 0;
     }
+    .setting-help {
+      margin: 0;
+      color: var(--muted);
+      font-size: .9rem;
+      line-height: 1.45;
+    }
     .delay-row {
       margin-top: 16px;
       display: grid;
@@ -419,6 +425,14 @@
               </div>
               <output id="autoOrganiseDelayOutput" for="autoOrganiseDelayRange autoOrganiseDelaySeconds">Starts immediately</output>
             </div>
+          </div>
+          <div class="delay-row">
+            <label for="closeTabsScope">Close other tabs scope</label>
+            <select id="closeTabsScope">
+              <option value="group">This tab group only</option>
+              <option value="all">All tabs (Firefox default)</option>
+            </select>
+            <p class="setting-help">Adds &ldquo;Close other tabs in this group&rdquo; to the tab right-click menu. Firefox&rsquo;s built-in &ldquo;Close Other Tabs&rdquo; cannot be changed by extensions; pinned tabs are never closed, and tabs not in a group are treated as one ungrouped set.</p>
           </div>
           <div class="toolbar" style="margin-top:16px">
             <button id="savePreferences" type="button">Save Preferences</button>

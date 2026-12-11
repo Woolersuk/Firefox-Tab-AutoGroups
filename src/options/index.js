@@ -26,6 +26,7 @@ const elements = {
   autoOrganiseDelayRange: document.getElementById("autoOrganiseDelayRange"),
   autoOrganiseDelaySeconds: document.getElementById("autoOrganiseDelaySeconds"),
   autoOrganiseDelayOutput: document.getElementById("autoOrganiseDelayOutput"),
+  closeTabsScope: document.getElementById("closeTabsScope"),
   savePreferences: document.getElementById("savePreferences"),
   testerUrl: document.getElementById("testerUrl"),
   testerResults: document.getElementById("testerResults"),
@@ -368,6 +369,7 @@ async function load() {
 
   renderGroups(groups);
   elements.darkMode.value = settings.darkMode || "system";
+  elements.closeTabsScope.value = settings.closeTabsScope === "all" ? "all" : "group";
   elements.autoOrganise.checked = Boolean(settings.autoOrganise);
   setDelayInputs(Math.round((settings.autoOrganiseDelayMs || 0) / 1000));
   syncAutoOrganiseControls();
@@ -384,12 +386,14 @@ async function handleSavePreferences() {
   state.settings = await saveSettings({
     darkMode: elements.darkMode.value,
     autoOrganise: elements.autoOrganise.checked,
-    autoOrganiseDelayMs: clampDelaySeconds(elements.autoOrganiseDelaySeconds.value) * 1000
+    autoOrganiseDelayMs: clampDelaySeconds(elements.autoOrganiseDelaySeconds.value) * 1000,
+    closeTabsScope: elements.closeTabsScope.value
   });
   document.documentElement.dataset.theme = state.settings.darkMode;
   setDelayInputs(Math.round((state.settings.autoOrganiseDelayMs || 0) / 1000));
   syncAutoOrganiseControls();
   await chrome.runtime.sendMessage({ action: "refreshAutoOrganise" });
+  await chrome.runtime.sendMessage({ action: "refreshCloseTabsMenus" });
   renderGroups(state.groups);
   elements.saveStatus.textContent = "Preferences saved";
 }
