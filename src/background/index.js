@@ -76,6 +76,16 @@ async function removeTabGroupIfEmpty(groupId) {
   }
 }
 
+async function filterTabIdsPresentInWindow(windowId, tabIds) {
+  // Tab snapshots taken at the start of organiseWindow can go stale while
+  // it runs (e.g. the user drags a tab to another window mid-organise).
+  // Moving/grouping such a tab by its old window's ID would pull it back
+  // across windows, so always re-check presence immediately before acting.
+  const currentTabs = await chrome.tabs.query({ windowId });
+  const presentTabIds = new Set(currentTabs.map((tab) => tab.id));
+  return tabIds.filter((tabId) => presentTabIds.has(tabId));
+}
+
 async function consolidateNamedGroups(windowId, groupName, colour) {
   const existingGroups = await chrome.tabGroups.query({ windowId });
   const namedGroups = existingGroups
@@ -289,19 +299,26 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
   }
 
   if (unmatchedGroupedTabIds.length > 0) {
-    const groupIdByTabId = new Map(
-      tabs.filter((tab) => tab.id != null).map((tab) => [tab.id, tab.groupId])
+    const presentUnmatchedTabIds = await filterTabIdsPresentInWindow(
+      windowId,
+      unmatchedGroupedTabIds
     );
-    const previousGroupIds = [
-      ...new Set(
-        unmatchedGroupedTabIds
-          .map((tabId) => groupIdByTabId.get(tabId))
-          .filter((groupId) => groupId != null && groupId >= 0)
-      )
-    ];
-    await chrome.tabs.ungroup(unmatchedGroupedTabIds);
-    for (const previousGroupId of previousGroupIds) {
-      await removeTabGroupIfEmpty(previousGroupId);
+
+    if (presentUnmatchedTabIds.length > 0) {
+      const groupIdByTabId = new Map(
+        tabs.filter((tab) => tab.id != null).map((tab) => [tab.id, tab.groupId])
+      );
+      const previousGroupIds = [
+        ...new Set(
+          presentUnmatchedTabIds
+            .map((tabId) => groupIdByTabId.get(tabId))
+            .filter((groupId) => groupId != null && groupId >= 0)
+        )
+      ];
+      await chrome.tabs.ungroup(presentUnmatchedTabIds);
+      for (const previousGroupId of previousGroupIds) {
+        await removeTabGroupIfEmpty(previousGroupId);
+      }
     }
   }
 
@@ -326,11 +343,16 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
     if (Number.isInteger(anchorIndex)) {
       let targetIndex = anchorIndex;
       for (const [, entry] of orderedEntries) {
-        await chrome.tabs.move(entry.tabIds, {
+        const presentTabIds = await filterTabIdsPresentInWindow(windowId, entry.tabIds);
+        if (presentTabIds.length === 0) {
+          continue;
+        }
+
+        await chrome.tabs.move(presentTabIds, {
           windowId,
           index: targetIndex
         });
-        targetIndex += entry.tabIds.length;
+        targetIndex += presentTabIds.length;
       }
     }
   }
@@ -339,13 +361,18 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
   let tabsGrouped = 0;
 
   for (const [name, entry] of orderedEntries) {
+    const presentTabIds = await filterTabIdsPresentInWindow(windowId, entry.tabIds);
+    if (presentTabIds.length === 0) {
+      continue;
+    }
+
     const matchedGroup =
       existingGroups.find((tabGroup) => tabGroup.title === name) || null;
 
     let groupId = matchedGroup?.id;
     if (groupId == null) {
       groupId = await chrome.tabs.group({
-        tabIds: [entry.tabIds[0]]
+        tabIds: [presentTabIds[0]]
       });
     }
 
@@ -356,7 +383,7 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
 
     await chrome.tabs.group({
       groupId,
-      tabIds: entry.tabIds
+      tabIds: presentTabIds
     });
 
     await chrome.tabGroups.update(groupId, {
@@ -366,7 +393,7 @@ async function organiseWindow(windowId, mode = "manual", scope = "current") {
 
     groupId = (await consolidateNamedGroups(windowId, name, entry.group.color)) || groupId;
 
-    tabsGrouped += entry.tabIds.length;
+    tabsGrouped += presentTabIds.length;
   }
 
   await recordStats({
